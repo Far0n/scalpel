@@ -1,5 +1,13 @@
-import type { PoeItem, PriceEntry, Zone } from '../../shared/types'
-export type { PriceEntry }
+import type {
+  PoeItem,
+  PriceEntry,
+  TradeListing,
+  TradeListingPage,
+  TradeQuery,
+  TradeQueryResult,
+  Zone,
+} from '../../shared/types'
+export type { PriceEntry, TradeListing, TradeListingPage, TradeQuery, TradeQueryResult }
 
 export interface PluginManifest {
   manifestVersion: 1
@@ -217,6 +225,13 @@ export interface PricesApi {
   onChange(handler: () => void): () => void
 }
 
+export interface TradeApi {
+  /** Search the current game + league, cheapest first. Pass the inner query object from an item search. */
+  search(query: TradeQuery): Promise<TradeQueryResult>
+  /** Fetch up to ten listings with the original queryId and the latest remainingIds. */
+  fetchMoreListings(queryId: string, ids: string[]): Promise<TradeListingPage>
+}
+
 export interface MediaSession {
   /** The source player's app id as Windows reports it, e.g. `'Spotify.exe'`. */
   sourceAppId: string
@@ -428,6 +443,8 @@ export interface ScalpelPluginContext {
    * hit ninja directly (a renderer fetch would be CORS-blocked).
    */
   readonly prices: PricesApi
+  /** Item searches share Price Check's login and rate limits. */
+  readonly trade: TradeApi
   /**
    * What Windows is currently playing (Spotify, a browser tab, any player
    * registered with the system media transport controls) plus transport

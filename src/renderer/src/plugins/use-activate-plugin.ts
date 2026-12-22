@@ -116,6 +116,10 @@ export function useActivatePlugin(
           moveBaseTypes: (req) => window.api.pluginFilterMoveBaseTypes(pluginId, req),
           onChange: (handler: () => void) => window.api.onPluginFilterChange(handler),
         },
+        trade: {
+          search: (query) => window.api.pluginTradeSearch(query),
+          fetchMoreListings: (queryId, ids) => window.api.pluginTradeFetch(queryId, ids),
+        },
         prices: {
           getSkillPrice: (name, level) => window.api.pricesGetSkill(name, level),
           getPrices: (opts) => window.api.pricesGet(opts),

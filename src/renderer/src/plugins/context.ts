@@ -78,6 +78,7 @@ export function createPluginContext(deps: PluginContextFactoryDeps): ScalpelPlug
     gameConfig: deps.gameConfig,
     filter: deps.filter,
     prices: deps.prices,
+    trade: deps.trade,
     media: deps.media,
     openExternal: deps.openExternal,
     openTab: () => deps.openTab(deps.pluginId),

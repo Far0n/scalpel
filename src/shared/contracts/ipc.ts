@@ -271,6 +271,8 @@ export const IPC_CHANNELS = {
     FILTER_WATCH: 'plugins:filter-watch',
     FILTER_UNWATCH: 'plugins:filter-unwatch',
     FILTER_CHANGED_EVENT: 'plugins:filter-changed',
+    TRADE_SEARCH: 'plugins:trade-search',
+    TRADE_FETCH: 'plugins:trade-fetch',
     PRICES_GET: 'plugins:prices-get',
     PRICES_REFRESH: 'plugins:prices-refresh',
     PRICES_WATCH: 'plugins:prices-watch',

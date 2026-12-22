@@ -117,6 +117,7 @@ const EXPECTED_CONTEXT_KEYS = [
   'registerTab',
   'setInteractiveRegion',
   'storage',
+  'trade',
 ].sort()
 
 function stubDeps(): PluginContextFactoryDeps {
@@ -150,6 +151,10 @@ function stubDeps(): PluginContextFactoryDeps {
       read: async () => null,
       moveBaseTypes: async () => ({ ok: true as const, moved: 0, skipped: [] }),
       onChange: () => () => {},
+    },
+    trade: {
+      search: async () => ({ total: 0, queryId: '', listings: [], remainingIds: [] }),
+      fetchMoreListings: async () => ({ listings: [], remainingIds: [] }),
     },
     prices: {
       getSkillPrice: async () => null,

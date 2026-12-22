@@ -10,7 +10,8 @@ import tabletModMap from '@shared/data/trade/tablet-mods.json'
 import { TRANSFIGURED_GEM_DISC } from '@shared/data/trade/transfigured-gems'
 import { vaalGemType } from '@shared/data/trade/vaal-gems'
 import { getTradeUrls } from '@shared/endpoints'
-import type { TradeActionResult } from '@shared/types'
+import { isTradeId } from '@shared/contracts/trade'
+import type { GameVariant, TradeActionResult, TradeListing, TradeListingPage, TradeQueryResult } from '@shared/types'
 import { stripTradeTokens } from '@shared/game-text'
 import type { SocketedRune } from '@shared/socketed-rune'
 import { hasGeneratedName, isClusterJewel, isSkillGem, splitRuneTier } from '@shared/poe-item'
@@ -186,62 +187,7 @@ interface TradeSearchResult {
   error?: { code?: number; message?: string }
 }
 
-interface TradeListing {
-  id: string
-  price: { amount: number; currency: string } | null
-  account: string
-  characterName?: string
-  online: boolean
-  whisper?: string
-  instantBuyout: boolean
-  icon?: string
-  indexed?: string
-  itemData?: {
-    name?: string
-    baseType?: string
-    explicitMods?: string[]
-    implicitMods?: string[]
-    enchantMods?: string[]
-    runeMods?: string[]
-    fracturedMods?: string[]
-    foulbornMods?: string[]
-    craftedMods?: string[]
-    desecratedMods?: string[]
-    /** Unrevealed veiled affixes, in listing order (#693). Shown as grey "Veiled Mod" lines. */
-    veiledSlots?: Array<'prefix' | 'suffix'>
-    ilvl?: number
-    sockets?: Array<{ group: number; sColour: string; rune?: SocketedRune }>
-    gemLevel?: number
-    quality?: number
-    corrupted?: boolean
-    twiceCorrupted?: boolean
-    mirrored?: boolean
-    sanctified?: boolean
-    identified?: boolean
-    templeOpenRooms?: string[]
-    templeObstructedRooms?: string[]
-    storedExperience?: number
-    memoryStrands?: number
-    intangibility?: number
-    modStatIds?: Record<string, Record<string, string>>
-    modTiers?: Record<string, { tier: string; name: string; ranges: string }>
-    rarity?: string
-    mapProperties?: Array<{ name: string; value: string }>
-    areaLevel?: number
-    heistJob?: { skill: string; level: number }
-    chartZone?: string
-    /** Mercenary Warrant kit, in the order the item prints it. */
-    mercenarySkills?: Array<{ name: string; icon?: string; supports: Array<{ name: string; tier?: number }> }>
-    /** The item's in-game Ctrl+C text, for the listing's Copy to Clipboard (#697). */
-    copyText?: string
-  }
-}
-
-export interface TradeResult {
-  total: number
-  listings: TradeListing[]
-  queryId: string
-  remainingIds: string[]
+export interface TradeResult extends TradeQueryResult {
   /** Ids of the Weighted Sum pseudos (e.g. added elemental damage on PoE2) that
    *  were dropped from the query because the user is not logged in -- the trade
    *  API rejects weighted searches for anonymous users. The UI shows a login tip
@@ -1353,8 +1299,7 @@ export function buildTradeQuery(
   // pseudos are dropped (already excluded from andFilters) and we report their ids
   // so the UI can prompt a login on those rows rather than silently lose them.
   const loginRequiredPseudoIds = loggedIn ? [] : weightPseudoFilters.map((f) => f.id)
-  // Spread into whichever TradeResult we return below; empty object when nothing
-  // was dropped or degraded so the fields are absent.
+  // Leave both fields absent when nothing was dropped or degraded.
   const loginRequiredField = {
     ...(loginRequiredPseudoIds.length > 0 ? { loginRequiredPseudoIds } : {}),
     ...(loginRequiredMercenaryIds.length > 0 ? { loginRequiredMercenaryIds } : {}),
@@ -1584,10 +1529,23 @@ export async function searchTrade(
   options: SearchTradeOptions = {},
 ): Promise<TradeResult> {
   await _ensureStatsLoaded()
-  const { body: queryBody, loginRequiredField, sentFilterIndexes } = buildTradeQuery(item, statFilters, options)
-  const body = JSON.stringify(queryBody)
+  const { body, loginRequiredField, sentFilterIndexes } = buildTradeQuery(item, statFilters, options)
+  const result = await searchTradeQuery(league, body)
+  return { ...result, ...loginRequiredField, sentFilterIndexes }
+}
 
-  const urls = getTradeUrls(getPoeVersion())
+function ensureCurrentGame(version: GameVariant): void {
+  if (version !== getPoeVersion()) throw new Error('The active game changed. Run the trade search again.')
+}
+
+export async function searchTradeQuery(
+  league: string,
+  queryBody: BuiltTradeQuery['body'],
+  version = getPoeVersion(),
+): Promise<TradeQueryResult> {
+  ensureCurrentGame(version)
+  const body = JSON.stringify(queryBody)
+  const urls = getTradeUrls(version)
   const searchResult = (await fetchJson(urls.search(league), {
     method: 'POST',
     body,
@@ -1606,32 +1564,39 @@ export async function searchTrade(
     )
   }
 
-  if (!searchResult.result || searchResult.result.length === 0) {
-    return {
-      total: searchResult.total ?? 0,
-      listings: [],
-      queryId: searchResult.id ?? '',
-      remainingIds: [],
-      ...loginRequiredField,
-      sentFilterIndexes,
-    }
+  ensureCurrentGame(version)
+  const ids = searchResult.result
+  const queryId = searchResult.id ?? ''
+  if (!Array.isArray(ids) || (ids.length > 0 && !isTradeId(queryId)) || !ids.every(isTradeId)) {
+    throw new Error('Invalid trade search response')
+  }
+  const page = await fetchTradeListingPage(queryId, ids, version)
+  return { total: searchResult.total ?? 0, queryId, ...page }
+}
+
+export async function fetchTradeListingPage(
+  queryId: string,
+  ids: string[],
+  version = getPoeVersion(),
+): Promise<TradeListingPage> {
+  if (!ids.length) return { listings: [], remainingIds: [] }
+  const urls = getTradeUrls(version)
+  const fetchResult = (await fetchJson(urls.fetch(ids.slice(0, 10).join(','), queryId))) as {
+    result?: Array<FetchEntry | null>
+    error?: TradeSearchResult['error']
+  }
+  ensureCurrentGame(version)
+  if (fetchResult.error || !Array.isArray(fetchResult.result)) {
+    throw new Error(fetchResult.error?.message || 'Could not fetch trade listings')
   }
 
-  // Fetch first 10 results
-  const ids = searchResult.result.slice(0, 10).join(',')
-  const fetchResult = (await fetchJson(urls.fetch(ids, searchResult.id ?? ''))) as {
-    result: Array<FetchEntry | null>
-  }
-
-  // The trade fetch endpoint occasionally returns `null` for entries whose
-  // listing was deleted between our search call and our fetch call -- guard
-  // both consumers below so we don't NPE inside the map callback.
-  const fetchedEntries = (fetchResult.result ?? []).filter((r): r is FetchEntry => r != null)
+  // A listing deleted between search and fetch leaves a null entry.
+  const fetchedEntries = fetchResult.result.filter((r): r is FetchEntry => r != null)
   rememberActionTokens(fetchedEntries)
 
   broadcastNewIcons(
     harvestIcons(
-      getPoeVersion(),
+      version,
       fetchedEntries.map((r) => ({
         name: r.item?.name,
         baseType: r.item?.baseType,
@@ -1641,16 +1606,7 @@ export async function searchTrade(
     ),
   )
 
-  const listings = parseFetchedListings(fetchedEntries)
-
-  return {
-    total: searchResult.total,
-    listings,
-    queryId: searchResult.id,
-    remainingIds: searchResult.result.slice(10),
-    ...loginRequiredField,
-    sentFilterIndexes,
-  }
+  return { listings: parseFetchedListings(fetchedEntries), remainingIds: ids.slice(10) }
 }
 
 /** A single result entry from a trade `/fetch` response. Extracted so the

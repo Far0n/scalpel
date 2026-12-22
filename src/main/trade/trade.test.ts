@@ -122,12 +122,14 @@ import {
   buildGemTypeField,
   buildRegexStatGroups,
   fetchMoreListings,
+  fetchTradeListingPage,
   hasTradeLogin,
   getBulkExchangeId,
   isBulkExchangeItem,
   modEntryText,
   parseFetchedListings,
   searchTrade,
+  searchTradeQuery,
   searchMapsByRegex,
   searchTabletsByRegex,
   searchWaystonesByRegex,
@@ -725,6 +727,96 @@ describe('parseFetchedListings', () => {
     expect(data.fracturedMods).toEqual(['+26% to Chaos Resistance'])
     expect(data.explicitMods).toContain('+26% to Chaos Resistance')
     expect(data.explicitMods).toContain('+50 to maximum Life')
+  })
+})
+
+describe('searchTradeQuery', () => {
+  beforeEach(() => {
+    capturedRequests.length = 0
+    _resetRateLimitsForTests()
+  })
+
+  afterEach(() => {
+    mockSearchBody = null
+    mockFetchBody = null
+    setPoeVersion(1)
+  })
+
+  it('keeps the supplied stat groups and price bounds intact', async () => {
+    setPoeVersion(2)
+    const query = {
+      status: { option: 'securable' },
+      filters: { trade_filters: { filters: { price: { min: 2, max: 5, option: 'divine' } } } },
+      stats: [
+        { type: 'if', filters: [{ id: 'explicit.a', value: { min: 30 } }] },
+        { type: 'weight2', filters: [{ id: 'explicit.b', value: { weight: 2 } }], value: { min: 50 } },
+      ],
+    }
+    const result = await searchTradeQuery('Test League', { query, sort: { price: 'asc' } })
+    expect(capturedRequests).toHaveLength(1)
+    expect(capturedRequests[0].url).toContain('/trade2/search/Test%20League')
+    expect(parseCapturedBody(capturedRequests[0])).toEqual({ query, sort: { price: 'asc' } })
+    expect(result).toEqual({ total: 0, listings: [], queryId: 'q', remainingIds: [] })
+  })
+
+  it('rejects matches without a query id before fetching listings', async () => {
+    mockSearchBody = JSON.stringify({ total: 1, result: ['id1'] })
+    await expect(
+      searchTradeQuery('Standard', { query: { status: { option: 'online' } }, sort: { price: 'asc' } }),
+    ).rejects.toThrow('Invalid trade search response')
+    expect(capturedRequests).toHaveLength(1)
+  })
+
+  it('discards a page if the game changes during the fetch', async () => {
+    setPoeVersion(2)
+    const page = fetchTradeListingPage('q', ['id1'])
+    setPoeVersion(1)
+    await expect(page).rejects.toThrow('The active game changed')
+    expect(capturedRequests[0].url).toContain('/trade2/fetch/id1')
+  })
+
+  it('rejects a failed first page instead of returning an empty result', async () => {
+    mockSearchBody = JSON.stringify({ id: 'q', total: 1, result: ['id1'] })
+    mockFetchBody = JSON.stringify({ error: { code: 3, message: 'Listing unavailable' } })
+    await expect(
+      searchTradeQuery('Standard', { query: { status: { option: 'online' } }, sort: { price: 'asc' } }),
+    ).rejects.toThrow('Listing unavailable')
+  })
+
+  it('rejects a failed page without consuming the ids needed to retry', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => 'id' + i)
+    mockFetchBody = JSON.stringify({ error: { message: 'Expired search' } })
+    await expect(fetchTradeListingPage('q', ids)).rejects.toThrow('Expired search')
+    _resetRateLimitsForTests()
+    mockFetchBody = JSON.stringify({ result: [null] })
+    expect(await fetchTradeListingPage('q', ids)).toEqual({ listings: [], remainingIds: ['id10'] })
+    expect(capturedRequests[1].url).toBe(capturedRequests[0].url)
+  })
+
+  it('uses the full listing parser on every page and skips listings sold between requests', async () => {
+    setPoeVersion(1)
+    const ids = Array.from({ length: 11 }, (_, i) => 'id' + i)
+    mockSearchBody = JSON.stringify({ id: 'q', total: 11, result: ids })
+    const entry = {
+      listing: { account: { name: 'A' }, whisper_token: 'private' },
+      item: { baseType: 'Gold Ring', frameType: 2, craftedMods: ['+12 to maximum Life'] },
+    }
+    mockFetchBody = JSON.stringify({ result: [null, { id: 'id0', ...entry }] })
+    const first = await searchTradeQuery('Standard', {
+      query: { status: { option: 'online' } },
+      sort: { price: 'asc' },
+    })
+    expect(capturedRequests[1].url).toContain('/trade/fetch/' + ids.slice(0, 10).join(',') + '?query=q')
+    expect(first).toMatchObject({ queryId: 'q', total: 11, remainingIds: ['id10'] })
+    expect(first.listings).toHaveLength(1)
+    expect(first.listings[0].itemData?.craftedMods).toEqual(['+12 to maximum Life'])
+    expect(JSON.stringify(first)).not.toContain('private')
+
+    _resetRateLimitsForTests()
+    mockFetchBody = JSON.stringify({ result: [{ id: 'id10', ...entry }] })
+    const next = await fetchTradeListingPage(first.queryId, first.remainingIds)
+    expect(capturedRequests[2].url).toContain('/trade/fetch/id10?query=q')
+    expect(next).toEqual({ listings: [{ ...first.listings[0], id: 'id10' }], remainingIds: [] })
   })
 })
 

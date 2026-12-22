@@ -148,6 +148,10 @@ export function PluginHost(props: PluginHostProps): JSX.Element | null {
             return u
           },
         },
+        trade: {
+          search: (query) => window.api.pluginTradeSearch(query),
+          fetchMoreListings: (queryId, ids) => window.api.pluginTradeFetch(queryId, ids),
+        },
         prices: {
           getSkillPrice: (name, level) => window.api.pricesGetSkill(name, level),
           getPrices: (opts) => window.api.pricesGet(opts),

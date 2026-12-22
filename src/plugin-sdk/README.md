@@ -65,6 +65,12 @@ export default async function activate(ctx: ScalpelPluginContext): Promise<void>
 
 **Stateless components:** `<Toggle>`, `<Notice>`, `<ErrorBanner>`.
 
+## Trade searches
+
+`ctx.trade.search(query)` runs an item search in the current league. Use
+`ctx.trade.fetchMoreListings(queryId, remainingIds)` for the next page. See
+[Searching trade](../../PLUGINS.md#searching-trade) for the query shape and an example.
+
 ## Log tail and overlay windows
 
 Beyond a tab, the context also exposes the raw `Client.txt` log tail (`onLogLine`, `getRecentLogLines` - note the log includes chat and whispers) and a separate chrome'd overlay window (`registerOverlay`, `openOverlay`, `closeOverlay`). The overlay `render` runs in its own renderer process, so keep `activate` idempotent. See the "Reading the game log" and "Overlay windows" sections in [PLUGINS.md](../../PLUGINS.md) for the full guide.

@@ -5,6 +5,9 @@ import type {
   AppSettings,
   AuthResult,
   TradeActionResult,
+  TradeListingPage,
+  TradeQuery,
+  TradeQueryResult,
   FilterBlock,
   FilterChange,
   FilterListEntry,
@@ -460,6 +463,10 @@ export const api = {
       ipcRenderer.send('plugins:filter-unwatch')
     }
   },
+  pluginTradeSearch: (query: TradeQuery): Promise<TradeQueryResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGINS.TRADE_SEARCH, query),
+  pluginTradeFetch: (queryId: string, ids: string[]): Promise<TradeListingPage> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PLUGINS.TRADE_FETCH, queryId, ids),
   pricesGet: (opts?: {
     category?: string
   }): Promise<{ prices: import('@shared/types').PriceEntry[]; updatedAt: number | null }> =>

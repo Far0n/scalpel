@@ -44,6 +44,10 @@ const baseDeps = () => ({
     moveBaseTypes: vi.fn(async () => ({ ok: true as const, moved: 0, skipped: [] })),
     onChange: vi.fn(() => () => {}),
   },
+  trade: {
+    search: vi.fn(async () => ({ total: 11, queryId: 'search', listings: [], remainingIds: ['next'] })),
+    fetchMoreListings: vi.fn(async () => ({ listings: [], remainingIds: [] })),
+  },
   prices: {
     getSkillPrice: vi.fn(async () => null),
     getPrices: vi.fn(async () => ({ prices: [], updatedAt: null })),
@@ -174,6 +178,18 @@ describe('createPluginContext prices', () => {
     expect(deps.prices.refresh).toHaveBeenCalled()
     ctx.prices.onChange(() => {})
     expect(deps.prices.onChange).toHaveBeenCalled()
+  })
+})
+
+describe('createPluginContext trade', () => {
+  it('passes the query and pagination ids through to the host', async () => {
+    const deps = baseDeps()
+    const ctx = createPluginContext(deps)
+    const query = { status: { option: 'online' } }
+    const { queryId, remainingIds } = await ctx.trade.search(query)
+    expect(deps.trade.search).toHaveBeenCalledWith(query)
+    await ctx.trade.fetchMoreListings(queryId, remainingIds)
+    expect(deps.trade.fetchMoreListings).toHaveBeenCalledWith('search', ['next'])
   })
 })
 

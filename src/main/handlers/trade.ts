@@ -1,7 +1,10 @@
 import { app, BrowserWindow, ipcMain, net, session, shell } from 'electron'
 import type Store from 'electron-store'
+import { z } from 'zod'
 import { getTradeUrls, POE_WEBSITE } from '@shared/endpoints'
-import type { AppSettings, AuthResult, TradeActionResult } from '@shared/types'
+import { IPC_CHANNELS } from '@shared/contracts/ipc'
+import { isTradeId } from '@shared/contracts/trade'
+import type { AppSettings, AuthResult, TradeActionResult, TradeQuery } from '@shared/types'
 import { recordMainBreadcrumb } from '../diagnostics'
 import { getPoeVersion } from '../game-state'
 import { normalizePriceOption } from '@shared/trade-price-options'
@@ -10,12 +13,14 @@ import type { BulkExchangeResult, StatFilter, TradeResult } from '../trade/trade
 import {
   searchNeedsLogin,
   fetchMoreListings,
+  fetchTradeListingPage,
   getBulkExchangeId,
   isBulkExchangeItem,
   searchBulkExchange,
   searchMapsByRegex,
   searchTabletsByRegex,
   searchTrade,
+  searchTradeQuery,
   searchWaystonesByRegex,
   sendListingAction,
   setTradeAuthCookie,
@@ -228,65 +233,57 @@ function fetchPoeProfile(timeoutMs = PROFILE_TIMEOUT_MS): Promise<ProfileCheck> 
   })
 }
 
-// Session-cached login state for gating weighted-sum searches. Refreshed lazily
-// (only when a search actually needs it) and cleared on login/logout so a fresh
-// login takes effect immediately; the TTL re-validates against server-side
-// session expiry without a network call on every search.
+// Searches share the renderer's last profile check, including one still in flight.
 let authCache: { loggedIn: boolean; at: number } | null = null
+let pendingAuth: Promise<AuthResult> | null = null
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000
 
-function setAuthCache(loggedIn: boolean): void {
-  authCache = { loggedIn, at: Date.now() }
-}
-
-// The last login the profile endpoint confirmed, with the session cookie it was for
-// and when. Reused only for a while: past that, an endpoint that still won't answer
-// may be hiding an ended session, and showing logged in forever would be wrong.
-let lastConfirmedLogin: { cookie: string; result: AuthResult; at: number } | null = null
+// Keep the original timestamp when a transient error forces us to reuse a login.
+type ConfirmedLogin = { cookie: string; result: AuthResult; at: number }
+let lastConfirmedLogin: ConfirmedLogin | null = null
 const KEPT_LOGIN_MAX_AGE_MS = 30 * 60 * 1000
 
-// Fresh login check (uncached): no POESESSID cookie means logged out; otherwise
-// the profile endpoint decides. Shared by the cached gate and the poe-check-auth
-// IPC so the cookie + profile sequence lives in one place.
-async function checkAuthFresh(): Promise<AuthResult> {
-  loginChecked = true
+async function readLogin(): Promise<ConfirmedLogin | null | 'unknown'> {
   try {
     const cookies = await session.defaultSession.cookies.get({ domain: 'pathofexile.com', name: 'POESESSID' })
-    if (cookies.length === 0) {
-      lastConfirmedLogin = null
-      setTradeAuthCookie(null)
-      return { loggedIn: false }
-    }
+    if (!cookies.length) return null
     const cookie = cookies[0].value
     let result = await fetchPoeProfile()
     if (result === 'no-answer') result = await fetchPoeProfile(PROFILE_RETRY_TIMEOUT_MS)
     if (result === 'no-answer' || result === 'unknown') {
-      // No deciding answer. Treating that as logged out hid the trade buttons and took
-      // the login off trade requests on every blip, so keep the last confirmed login
-      // while the session cookie is still the one it was confirmed for, and recently.
       const kept = lastConfirmedLogin?.cookie === cookie && Date.now() - lastConfirmedLogin.at < KEPT_LOGIN_MAX_AGE_MS
       recordMainBreadcrumb(
         `auth profile check got no answer; ${kept ? 'keeping last login' : 'treating as logged out'}`,
       )
-      setTradeAuthCookie(kept ? cookie : null)
-      return kept && lastConfirmedLogin ? lastConfirmedLogin.result : { loggedIn: false }
+      return kept ? lastConfirmedLogin : 'unknown'
     }
-    lastConfirmedLogin = result.loggedIn ? { cookie, result, at: Date.now() } : null
-    // Only a confirmed login may attach POESESSID to trade requests -- an
-    // anonymous POESESSID is exactly what Cloudflare challenges (#429).
-    setTradeAuthCookie(result.loggedIn ? cookie : null)
-    return result
+    return result.loggedIn ? { cookie, result, at: Date.now() } : null
   } catch {
-    setTradeAuthCookie(null)
-    return { loggedIn: false }
+    return 'unknown'
   }
+}
+
+function checkAuthFresh(): Promise<AuthResult> {
+  loginChecked = true
+  if (pendingAuth) return pendingAuth
+  const check = readLogin().then((result): AuthResult => {
+    // Login or logout may have invalidated this check while the request was in flight.
+    if (pendingAuth !== check) return { loggedIn: false }
+    pendingAuth = null
+    if (result !== 'unknown') lastConfirmedLogin = result
+    const login = result === 'unknown' ? null : result
+    // Only a confirmed login may attach POESESSID to trade requests (#429).
+    setTradeAuthCookie(login?.cookie ?? null)
+    authCache = { loggedIn: !!login, at: Date.now() }
+    return login?.result ?? { loggedIn: false }
+  })
+  pendingAuth = check
+  return check
 }
 
 async function isLoggedInCached(): Promise<boolean> {
   if (authCache && Date.now() - authCache.at < AUTH_CACHE_TTL_MS) return authCache.loggedIn
-  const { loggedIn } = await checkAuthFresh()
-  setAuthCache(loggedIn)
-  return loggedIn
+  return (await checkAuthFresh()).loggedIn
 }
 
 /** A login check has started in this run, from here or from a window. */
@@ -298,6 +295,28 @@ export function checkLoginOnce(): void {
   loginChecked = true
   void isLoggedInCached()
 }
+
+// Check the plugin contract here. The trade site decides which filters and values are valid.
+const tradeKey = z.string().regex(/\S/)
+const tradeName = z.union([z.string(), z.looseObject({ option: tradeKey, discriminator: tradeKey })])
+const tradeValues = z.record(z.string(), z.unknown())
+const statOptions = { value: tradeValues.optional(), disabled: z.boolean().optional() }
+const tradeQuerySchema: z.ZodType<TradeQuery> = z.looseObject({
+  status: z.looseObject({ option: tradeKey }),
+  name: tradeName.optional(),
+  type: tradeName.optional(),
+  term: z.string().optional(),
+  stats: z
+    .array(
+      z.looseObject({
+        type: tradeKey,
+        filters: z.array(z.looseObject({ id: tradeKey, ...statOptions })),
+        ...statOptions,
+      }),
+    )
+    .optional(),
+  filters: z.record(z.string(), z.looseObject({ filters: tradeValues, disabled: z.boolean().optional() })).optional(),
+})
 
 export function register(store: Store<AppSettings>): void {
   ipcMain.handle(
@@ -341,6 +360,22 @@ export function register(store: Store<AppSettings>): void {
       })
     },
   )
+
+  ipcMain.handle(IPC_CHANNELS.PLUGINS.TRADE_SEARCH, async (_event, input: unknown) => {
+    const query = tradeQuerySchema.safeParse(input)
+    if (!query.success) throw new Error('Invalid trade query')
+    const version = getPoeVersion()
+    const league = getProfileBackedSetting(store, 'league')
+    // Warm the same session as Price Check, but never drop groups from a plugin's query.
+    await isLoggedInCached()
+    return searchTradeQuery(league, { query: query.data, sort: { price: 'asc' } }, version)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PLUGINS.TRADE_FETCH, async (_event, queryId: unknown, ids: unknown) => {
+    if (!isTradeId(queryId) || !Array.isArray(ids) || !ids.every(isTradeId))
+      throw new Error('Invalid trade listing ids')
+    return fetchTradeListingPage(queryId, ids)
+  })
 
   ipcMain.handle(
     'bulk-exchange',
@@ -406,24 +441,21 @@ export function register(store: Store<AppSettings>): void {
       // Resolve after the window closes (user logged in or closed without logging
       // in). Drop the cached login state so the next weighted search re-checks.
       loginWindow.on('closed', () => {
+        pendingAuth = null
         authCache = null
         resolve()
       })
     })
   })
 
-  ipcMain.handle('poe-check-auth', async (): Promise<AuthResult> => {
-    // Warm the weighted-search login cache from the renderer's own auth check.
-    const result = await checkAuthFresh()
-    setAuthCache(result.loggedIn)
-    return result
-  })
+  ipcMain.handle('poe-check-auth', checkAuthFresh)
 
   ipcMain.handle('poe-logout', async () => {
     await session.defaultSession.cookies.remove(POE_WEBSITE, 'POESESSID')
+    pendingAuth = null
     lastConfirmedLogin = null
     setTradeAuthCookie(null)
-    setAuthCache(false)
+    authCache = { loggedIn: false, at: Date.now() }
   })
 
   ipcMain.handle('open-external', (_event, url: string) => {

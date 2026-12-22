@@ -173,6 +173,12 @@ interface ScalpelPluginContext {
     onChange(handler: () => void): () => void
   }
 
+  // Item searches in the current league. See "Searching trade" below.
+  trade: {
+    search(query: TradeQuery): Promise<TradeQueryResult>
+    fetchMoreListings(queryId: string, ids: string[]): Promise<TradeListingPage>
+  }
+
   // What Windows is currently playing + transport control via the system
   // media keys. Windows only. See "Now playing" below.
   media: {
@@ -363,6 +369,34 @@ await ctx.prices.refresh() // force a refetch now, bypassing the host cache TTL
   derived from ninja's own categories and can differ between the two games.
 - `refresh()` forces a refetch; `onChange(handler)` fires after any host refresh
   and returns an unsubscribe function.
+
+### Searching trade
+
+`ctx.trade.search` takes the inner `query` object from an item search. Scalpel
+uses the current game and league, sorts by ascending price and sends your
+filters as supplied. Searches share Price Check's login and rate limits.
+
+```ts
+const { total, queryId, listings, remainingIds } = await ctx.trade.search({
+  status: { option: 'online' },
+  type: 'Gold Ring',
+  filters: {
+    trade_filters: { filters: { price: { option: 'divine', max: 5 } } },
+  },
+})
+```
+
+`total` counts all matches. Each page holds up to ten listings. Sold listings
+can leave a page empty, so use `remainingIds.length` to decide whether to show
+Load More. Pass the original `queryId` and the latest `remainingIds` on each click.
+Start a new search after switching games or leagues.
+
+```ts
+const next = await ctx.trade.fetchMoreListings(queryId, remainingIds)
+```
+
+Run both calls on user actions. Both reject on trade site errors. Keep the
+same IDs to retry a failed page. Some queries require login (Settings → Trade).
 
 ### Now playing
 

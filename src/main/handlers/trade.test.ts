@@ -68,6 +68,8 @@ vi.mock('electron', () => {
 const trade = vi.hoisted(() => ({
   setTradeAuthCookie: vi.fn(),
   sendListingAction: vi.fn(),
+  searchTradeQuery: vi.fn(),
+  fetchTradeListingPage: vi.fn(),
 }))
 vi.mock('../trade/trade', () => ({
   ...trade,
@@ -87,12 +89,82 @@ vi.mock('../profiles/profile-settings', () => ({ getProfileBackedSetting: vi.fn(
 
 import type Store from 'electron-store'
 import type { AppSettings } from '@shared/types'
+import { getPoeVersion } from '../game-state'
+import { getProfileBackedSetting } from '../profiles/profile-settings'
 import { register } from './trade'
 
 register({ get: vi.fn() } as unknown as Store<AppSettings>)
 
 const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(undefined, ...args)
 const LOGGED_IN = { status: 200, body: '{"uuid":"u","name":"Account#1234"}' }
+
+describe('plugin trade searches', () => {
+  beforeEach(() => {
+    trade.searchTradeQuery.mockClear()
+    trade.fetchTradeListingPage.mockClear()
+  })
+
+  it('uses the active league and leaves the plugin query alone when logged out', async () => {
+    await call('poe-logout')
+    vi.mocked(getProfileBackedSetting).mockReturnValueOnce('Standard')
+    const query = {
+      status: { option: 'online' },
+      type: { option: 'Map', discriminator: 'series' },
+      stats: [{ type: 'weight', filters: [{ id: 'explicit.a', value: { weight: 2 } }] }],
+      filters: { trade_filters: { filters: { price: { max: 5 } } } },
+      customField: 'forwarded',
+    }
+    const page = { total: 0, listings: [], queryId: 'q', remainingIds: [] }
+    trade.searchTradeQuery.mockResolvedValueOnce(page)
+    expect(await call('plugins:trade-search', query)).toEqual(page)
+    expect(trade.searchTradeQuery).toHaveBeenCalledWith('Standard', { query, sort: { price: 'asc' } }, getPoeVersion())
+  })
+
+  it('shares one profile check across concurrent searches and caches the result', async () => {
+    await call('poe-logout')
+    sessionCookie = 'session-1'
+    profileAnswers = [LOGGED_IN]
+    profileRequests = 0
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60 * 1000)
+    try {
+      const search = () => call('plugins:trade-search', { status: { option: 'online' } })
+      await Promise.all([search(), search()])
+      await search()
+      expect(trade.searchTradeQuery).toHaveBeenCalledTimes(3)
+      expect(profileRequests).toBe(1)
+      expect(trade.setTradeAuthCookie).toHaveBeenLastCalledWith('session-1')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('rejects a wrapped query or malformed filters before searching', async () => {
+    const status = { option: 'online' }
+    for (const value of [
+      null,
+      { query: { status } },
+      { status, stats: {} },
+      { status, stats: [null] },
+      { status, stats: [{ type: 'and', filters: [null] }] },
+      { status, stats: [{ type: 'and', filters: [{ id: '' }] }] },
+      { status, stats: [{ type: 'and', filters: [{ id: 'a', value: [] }] }] },
+      { status, filters: { trade_filters: { filters: null } } },
+      { status, type: { option: 'Map' } },
+      { status, filters: [] },
+    ]) {
+      await expect(call('plugins:trade-search', value)).rejects.toThrow('Invalid trade query')
+    }
+    expect(trade.searchTradeQuery).not.toHaveBeenCalled()
+  })
+
+  it('accepts listing ids, never paths or query parameters', async () => {
+    await expect(call('plugins:trade-fetch', 'q&extra=1', ['id'])).rejects.toThrow()
+    await expect(call('plugins:trade-fetch', 'q', ['../other'])).rejects.toThrow()
+    await call('plugins:trade-fetch', 'q', ['id1', 'id2'])
+    expect(trade.fetchTradeListingPage).toHaveBeenCalledTimes(1)
+    expect(trade.fetchTradeListingPage).toHaveBeenCalledWith('q', ['id1', 'id2'])
+  })
+})
 
 describe('poe-check-auth', () => {
   beforeEach(async () => {
@@ -107,6 +179,14 @@ describe('poe-check-auth', () => {
     profileAnswers = [LOGGED_IN]
     expect(await call('poe-check-auth')).toEqual({ loggedIn: true, accountName: 'Account#1234' })
     expect(trade.setTradeAuthCookie).toHaveBeenLastCalledWith('session-1')
+  })
+
+  it('ignores a profile response that arrives after logout', async () => {
+    profileAnswers = [LOGGED_IN]
+    const check = call('poe-check-auth')
+    await call('poe-logout')
+    expect(await check).toEqual({ loggedIn: false })
+    expect(trade.setTradeAuthCookie).toHaveBeenLastCalledWith(null)
   })
 
   it('keeps a confirmed login when the profile endpoint gives no answer', async () => {

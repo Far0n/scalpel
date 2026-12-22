@@ -32,6 +32,7 @@ export type PluginContextFactoryDeps = {
     ) => Promise<import('../../../plugin-sdk/src/types').FilterMoveResult>
     onChange: (handler: () => void) => () => void
   }
+  trade: import('../../../plugin-sdk/src/types').TradeApi
   prices: {
     getSkillPrice: (
       name: string,

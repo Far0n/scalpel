@@ -26,4 +26,9 @@ export type {
   RegisterOverlayOptions,
   RegisterTabOptions,
   ScalpelPluginContext,
+  TradeApi,
+  TradeListing,
+  TradeListingPage,
+  TradeQuery,
+  TradeQueryResult,
 } from './types'
